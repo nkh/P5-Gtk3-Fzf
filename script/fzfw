@@ -1,0 +1,242 @@
+#!/usr/bin/perl
+
+use strict ;
+use warnings ;
+use lib './lib' ;
+use Getopt::Long qw(:config no_ignore_case bundling) ;
+use Gtk3 -init ;
+use Gtk3::FzfWidget ;
+
+my $exit_code = 1 ;
+
+my %opt =
+	(
+	query          => '',
+	multi          => 0,
+	highlight      => 1,
+	ansi           => 0,
+	font_family    => 'Monospace',
+	font_size      => 15,
+	tab_width      => 8,
+	width          => 'half_screen',
+	height         => 'full_screen',
+	min_height     => undef,
+	max_height     => 'screen',
+	border_width   => 2,
+	poll_ms        => 1000,
+	start_delay_ms => 100,
+	port           => undef,
+	theme          => 'normal',
+	print_query    => 0,
+	output_index   => 0,
+	null           => 0,
+	show_buttons   => 1,
+	show_status    => 1,
+	header         => undef,
+	info_height    => 60,
+	search_mode    => 'fuzzy',
+	wrap_cursor    => 0,
+	layout         => undef,
+	) ;
+
+my %colors ;
+
+GetOptions(
+	'q|query=s'          => \$opt{query},
+	'm|multi'            => \$opt{multi},
+	'H|highlight!'       => \$opt{highlight},
+	'a|ansi'             => \$opt{ansi},
+	'f|font-family=s'    => \$opt{font_family},
+	's|font-size=i'      => \$opt{font_size},
+	't|tab-width=i'      => \$opt{tab_width},
+	'W|width=s'          => \$opt{width},
+	'h|height=s'         => \$opt{height},
+	'n|min-height=i'     => \$opt{min_height},
+	'x|max-height=s'     => \$opt{max_height},
+	'b|border-width=i'   => \$opt{border_width},
+	'p|poll-ms=i'        => \$opt{poll_ms},
+	'd|delay-ms=i'       => \$opt{start_delay_ms},
+	'P|port=i'           => \$opt{port},
+	'T|theme=s'          => \$opt{theme},
+	'Q|print-query'      => \$opt{print_query},
+	'I|output-index'     => \$opt{output_index},
+	'0|null'             => \$opt{null},
+	'no-buttons'         => sub { $opt{show_buttons} = 0 },
+	'no-status'          => sub { $opt{show_status}  = 0 },
+	'r|header=s'         => \$opt{header},
+	'info-height=i'      => \$opt{info_height},
+	'search-mode=s'      => \$opt{search_mode},
+	'wrap-cursor'        => \$opt{wrap_cursor},
+	'L|layout=s'         => \$opt{layout},
+	'c|color=s'          => sub
+		{
+		my ($k, $v) = split(/=/, $_[1], 2) ;
+		$colors{$k} = $v ;
+		},
+	'help'               => sub { print usage() ; exit 0 },
+	) or do { print usage() ; exit 1 } ;
+
+my @items ;
+my $sep = $opt{null} ? "\0" : "\n" ;
+
+if (!-t STDIN)
+	{
+	local $/ = $opt{null} ? "\0" : "\n" ;
+	while (<STDIN>)
+		{
+		chomp ;
+		push @items, $_ ;
+		}
+	}
+elsif (@ARGV)
+	{
+	@items = @ARGV ;
+	}
+else
+	{
+	warn "No items: provide via stdin or as arguments\n" ;
+	exit 1 ;
+	}
+
+my @layout = $opt{layout} ? split(/,/, $opt{layout}) : () ;
+
+Gtk3->init() ;
+
+my $win = Gtk3::Window->new('toplevel') ;
+$win->set_title('fzfw') ;
+$win->signal_connect(destroy => sub { Gtk3->main_quit() }) ; # exit_code remains 1 (cancel) unless on_confirm set it to 0
+
+my $widget = eval
+	{
+	Gtk3::FzfWidget->new(
+		items  => \@items,
+		(@layout ? (layout => \@layout) : ()),
+		config =>
+			{
+			initial_query   => $opt{query},
+			highlight       => $opt{highlight},
+			multi           => $opt{multi},
+			ansi            => $opt{ansi},
+			font_family     => $opt{font_family},
+			font_size       => $opt{font_size},
+			tab_width       => $opt{tab_width},
+			width           => $opt{width},
+			height          => $opt{height},
+			min_height      => $opt{min_height},
+			max_height      => $opt{max_height},
+			border_width    => $opt{border_width},
+			poll_ms         => $opt{poll_ms},
+			start_delay_ms  => $opt{start_delay_ms},
+			port            => $opt{port},
+			theme           => $opt{theme},
+			show_buttons    => $opt{show_buttons},
+			show_status     => $opt{show_status},
+			header          => $opt{header},
+			info_height     => $opt{info_height},
+			search_mode     => $opt{search_mode},
+			wrap_cursor     => $opt{wrap_cursor},
+			colors          => \%colors,
+			on_confirm      => sub
+				{
+				my ($w, $sel, $query) = @_ ;
+				print "query\t$query$sep" if $opt{print_query} ;
+
+				for my $item (@$sel)
+					{
+					my $out = $opt{output_index} ? $item->[1] : $item->[0] ;
+					print "$out$sep" ;
+					}
+
+				$exit_code = 0 ;
+				Gtk3->main_quit() ;
+				},
+			on_cancel  => sub { $exit_code = 1 ; Gtk3->main_quit() },
+			on_error   => sub
+				{
+				warn "error: $_[1]\n" ;
+				$exit_code = 1 ;
+				Gtk3->main_quit() ;
+				},
+			},
+		) ;
+	} ;
+
+if ($@)
+	{
+	warn $@ ;
+	print usage() ;
+	exit 1 ;
+	}
+
+$win->add($widget) ;
+$win->show_all() ;
+Gtk3->main() ;
+
+exit $exit_code ;
+
+# ------------------------------------------------------------------------------
+
+sub usage
+{
+return <<'END' ;
+Usage: fzfw [options] [items...]
+
+Items are read from stdin if available, otherwise from arguments.
+
+Output (one item per line, or NUL-separated with --null):
+  With --print-query: first line is  query<TAB><text>
+
+Options:
+  -q, --query STR           Initial search query
+  -m, --multi               Enable multi-select
+  -H, --no-highlight        Disable match highlighting
+  -a, --ansi                Render ANSI colors in items
+  -f, --font-family NAME    Font family (default: Monospace)
+  -s, --font-size N         Font size in points (default: 15)
+  -t, --tab-width N         Tab stop width (default: 8)
+  -W, --width N|half_screen|full_screen
+  -h, --height N|full_screen
+  -n, --min-height N        Minimum window height in pixels
+  -x, --max-height N|screen Maximum window height
+  -b, --border-width N      Border width (default: 2)
+  -p, --poll-ms N           Background poll interval ms
+  -d, --delay-ms N          fzf startup delay ms
+  -P, --port N              fzf listen port (default: OS-assigned)
+  -T, --theme NAME          normal, dark, solarized-dark, solarized-light
+  -Q, --print-query         Print query as first output line
+  -I, --output-index        Print item index instead of text
+  -0, --null                NUL-delimited input and output
+      --no-buttons          Hide OK/Close buttons
+      --no-status           Hide match counter
+  -r, --header TEXT         Static header label
+      --info-height N       Info area height in pixels (default: 60)
+      --search-mode MODE    fuzzy (default), exact, prefix
+      --wrap-cursor         Wrap cursor at list edges
+  -L, --layout SLOTS        Comma-separated slot order, e.g. list,query
+  -c, --color KEY=VALUE     Set a color (repeatable)
+      --help                Show this help
+
+Color keys:
+  widget_fg, widget_bg, entry_fg, entry_bg,
+  match_fg, match_bg, cursor_fg, cursor_bg,
+  checkbox_fg, checkbox_bg, checkbox_selected_fg, checkbox_selected_bg,
+  border_color, header_fg, header_bg, info_fg, info_bg
+
+Key bindings (all configurable):
+  Down/Up          Navigate
+  Page Down/Up     Navigate 10 rows
+  Ctrl+Home/End    Jump to first/last
+  Tab              Toggle+down (multi only)
+  Return           Confirm
+  Ctrl+O           Confirm
+  Ctrl+Q           Focus search entry
+  Ctrl+U           Clear query
+  Ctrl+A           Select all (multi only)
+  Ctrl+D           Deselect all (multi only)
+  Escape           Cancel
+
+Exit codes:
+  0   Selection confirmed
+  1   Cancelled, error, or no input
+END
+}
